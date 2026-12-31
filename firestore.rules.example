@@ -1,0 +1,154 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Template — copy to firestore.rules and fill
+// in your allowlisted Google email addresses before deploying)
+// ===============================================================
+//
+// Application: Mike & Holly — World Travel Map (private 2-user app)
+// Access Model: Strictly private to allowlisted, email-verified
+//               Google/Firebase Auth accounts:
+//                 - person1@example.com
+//                 - person2@example.com
+//
+// Collection: visits
+// Document ID: {code} — 3-letter uppercase ISO alpha-3 country code (^[A-Z]{3}$)
+// Fields:
+//   - code: string (required, immutable, matches document ID and ^[A-Z]{3}$)
+//   - name: string (required, 1..100 chars) — country display name
+//   - mikeVisited: bool (required) — whether Mike has visited
+//   - hollyVisited: bool (required) — whether Holly has visited
+//   - years: string (required, 0..100 chars) — visit year(s) text
+//   - notes: string (required, 0..2000 chars) — trip notes
+//   - updatedAt: timestamp (required, must equal request.time / serverTimestamp)
+//   - updatedBy: string (required, must equal request.auth.token.email)
+//
+// Document: settings/preferences
+// Fields:
+//   - colors: map (required, exact keys: mike, holly, both)
+//       - mike: string (required, hex color ^#[0-9A-Fa-f]{6}$)
+//       - holly: string (required, hex color ^#[0-9A-Fa-f]{6}$)
+//       - both: string (required, hex color ^#[0-9A-Fa-f]{6}$)
+//   - updatedAt: timestamp (required, must equal request.time / serverTimestamp)
+//   - updatedBy: string (required, must equal request.auth.token.email)
+// Delete: explicitly denied
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAllowedUser() {
+      return isAuthenticated() &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'person1@example.com',
+          'person2@example.com'
+        ];
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasExactFields(data, fields) {
+      return hasOnlyAllowedFields(data, fields) && hasRequiredFields(data, fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidHexColor(value) {
+      return value is string &&
+        value.size() == 7 &&
+        value.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    // ===============================================================
+    // Domain Validators (used in BOTH create and update rules)
+    // ===============================================================
+
+    function isValidVisit(code, data) {
+      return code is string &&
+        code.matches('^[A-Z]{3}$') &&
+        hasExactFields(data, [
+          'code',
+          'name',
+          'mikeVisited',
+          'hollyVisited',
+          'years',
+          'notes',
+          'updatedAt',
+          'updatedBy'
+        ]) &&
+        data.code is string &&
+        data.code == code &&
+        data.name is string &&
+        data.name.size() >= 1 &&
+        data.name.size() <= 100 &&
+        data.mikeVisited is bool &&
+        data.hollyVisited is bool &&
+        data.years is string &&
+        data.years.size() <= 100 &&
+        data.notes is string &&
+        data.notes.size() <= 2000 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string &&
+        data.updatedBy == request.auth.token.email;
+    }
+
+    function isValidPreferences(data) {
+      return hasExactFields(data, ['colors', 'updatedAt', 'updatedBy']) &&
+        data.colors is map &&
+        hasExactFields(data.colors, ['mike', 'holly', 'both']) &&
+        isValidHexColor(data.colors.mike) &&
+        isValidHexColor(data.colors.holly) &&
+        isValidHexColor(data.colors.both) &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time &&
+        data.updatedBy is string &&
+        data.updatedBy == request.auth.token.email;
+    }
+
+    // ===============================================================
+    // Collection & Document Rules
+    // ===============================================================
+
+    match /visits/{code} {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser() && isValidVisit(code, request.resource.data);
+      allow update: if isAllowedUser() &&
+        isValidVisit(code, request.resource.data) &&
+        areImmutableFieldsUnchanged(['code']);
+      allow delete: if isAllowedUser();
+    }
+
+    match /settings/preferences {
+      allow read: if isAllowedUser();
+      allow create: if isAllowedUser() && isValidPreferences(request.resource.data);
+      allow update: if isAllowedUser() && isValidPreferences(request.resource.data);
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
